@@ -61,6 +61,11 @@ sealed class Row {
     /** Una riga di testo: titolo di sezione o messaggio. */
     data class Info(val text: String, val head: Boolean = false, val action: String? = null) : Row()
     data class Yt(val v: YtVideo) : Row()
+    object PlNew : Row()
+    data class PlList(val p: Playlist) : Row()
+    data class PlBack(val p: Playlist) : Row()
+    data class PlHead(val p: Playlist) : Row()
+    data class PlItem(val p: Playlist, val i: Int) : Row()
 }
 
 class MainActivity : Activity() {
@@ -139,6 +144,8 @@ class MainActivity : Activity() {
     private lateinit var modeText: TextView
     private lateinit var tabSongs: TextView
     private lateinit var tabArtists: TextView
+    private lateinit var tabPlaylists: TextView
+    private var openPl: Long? = null
     private lateinit var np: View
     private lateinit var seek: SeekBar
 
@@ -166,6 +173,7 @@ class MainActivity : Activity() {
         modeText = v(R.id.modeText)
         tabSongs = v(R.id.tabSongs)
         tabArtists = v(R.id.tabArtists)
+        tabPlaylists = v(R.id.tabPlaylists)
         np = v(R.id.np)
         seek = v(R.id.seek)
 
@@ -183,6 +191,11 @@ class MainActivity : Activity() {
 
         tabSongs.setOnClickListener { tab = 0; artist = null; refresh(); list.setSelection(0) }
         tabArtists.setOnClickListener { tab = 1; artist = null; refresh(); list.setSelection(0) }
+        tabPlaylists.setOnClickListener {
+            tab = 2; artist = null; openPl = null
+            if (searchBox.text.isNotEmpty()) searchBox.setText("") else refresh()
+            list.setSelection(0)
+        }
         v<View>(R.id.themeBtn).setOnClickListener { chooseSkin() }
         v<View>(R.id.folderBtn).setOnClickListener { folderMenu() }
         v<View>(R.id.mic).setOnClickListener { startVoice() }
@@ -211,14 +224,14 @@ class MainActivity : Activity() {
             override fun afterTextChanged(s: Editable?) {
                 refresh()
                 handler.removeCallbacks(ytDebounce)
-                if ((s?.trim()?.length ?: 0) >= 3) handler.postDelayed(ytDebounce, 1500)
+                if (tab != 2 && (s?.trim()?.length ?: 0) >= 3) handler.postDelayed(ytDebounce, 1500)
             }
         })
 
         searchBox.setOnEditorActionListener { tv, actionId, _ ->
             if (actionId == android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH) {
                 handler.removeCallbacks(ytDebounce)
-                searchYouTube(tv.text.toString())
+                if (tab != 2) searchYouTube(tv.text.toString())
                 (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).hideSoftInputFromWindow(tv.windowToken, 0)
                 true
             } else false
@@ -310,6 +323,7 @@ class MainActivity : Activity() {
         when {
             np.visibility == View.VISIBLE -> closeNp()
             artist != null -> { artist = null; refresh() }
+            tab == 2 && openPl != null -> { openPl = null; refresh() }
             else -> super.onBackPressed()
         }
     }
@@ -349,6 +363,19 @@ class MainActivity : Activity() {
                 if (tracks[r.index].uri == currentUri && c != null && c.isPlaying) openNp() else playFrom(r.index)
             }
             is Row.Yt -> openVideo(r.v)
+            is Row.PlNew -> Playlists.askName(this, skin.dark, "Nuova playlist", "", "Crea") { n ->
+                val p = Playlists.create(this, n)
+                openPl = p.id; refresh()
+                toast("Creata «$n». Ora cerca un brano nella scheda Brani e tocca + accanto ai video.")
+            }
+            is Row.PlList -> {
+                openPl = r.p.id
+                if (searchBox.text.isNotEmpty()) searchBox.setText("") else refresh()
+                list.setSelection(0)
+            }
+            is Row.PlBack -> { openPl = null; refresh() }
+            is Row.PlItem -> playPlaylist(r.p, false, r.i)
+            is Row.PlHead -> {}
             is Row.Info -> when (r.action) {
                 "key" -> askKey()
                 "retry" -> { ytQuery = ""; ytError = null; searchYouTube(searchBox.text.toString()) }
@@ -436,10 +463,99 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun openVideo(v: YtVideo) {
+    private fun openVideo(v: YtVideo) = startVideos(listOf(v), 0, null, false)
+
+    private fun startVideos(vids: List<YtVideo>, pos: Int, plName: String?, shuffle: Boolean) {
         controller?.pause()
         startActivity(Intent(this, VideoActivity::class.java)
-            .putExtra("id", v.id).putExtra("title", v.title).putExtra("channel", v.channel).putExtra("skin", skin.id))
+            .putStringArrayListExtra("ids", ArrayList(vids.map { it.id }))
+            .putStringArrayListExtra("titles", ArrayList(vids.map { it.title }))
+            .putStringArrayListExtra("channels", ArrayList(vids.map { it.channel }))
+            .putStringArrayListExtra("thumbs", ArrayList(vids.map { it.thumb }))
+            .putStringArrayListExtra("durs", ArrayList(vids.map { it.duration }))
+            .putExtra("pos", pos).putExtra("plName", plName).putExtra("shuffle", shuffle)
+            .putExtra("skin", skin.id))
+    }
+
+    /** Ascolta una playlist con il lettore di YouTube, dall'inizio, mescolata o da un video scelto. */
+    private fun playPlaylist(p: Playlist, shuffle: Boolean, start: Int? = null) {
+        if (p.items.isEmpty()) { toast("La playlist è vuota."); return }
+        var order = p.items.indices.toList()
+        if (shuffle) {
+            order = order.shuffled()
+            if (start != null) order = listOf(start) + order.filter { it != start }
+        }
+        val pos = if (!shuffle && start != null) start else 0
+        startVideos(order.map { p.items[it] }, pos, p.name, shuffle)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (ready) refresh()
+    }
+
+    private fun playlistRows(w: List<String>): List<Row> {
+        val all = Playlists.all(this)
+        val p = Playlists.byId(this, openPl)
+        if (p == null) {
+            openPl = null
+            val shown = all.filter { pl ->
+                w.isEmpty() || w.all { x -> Library.norm(pl.name).contains(x) || pl.items.any { Library.norm(it.title + " " + it.channel).contains(x) } }
+            }
+            countText.text = "${all.size} playlist"
+            val out = mutableListOf<Row>(Row.PlNew)
+            shown.forEach { out.add(Row.PlList(it)) }
+            if (shown.isEmpty()) out.add(Row.Info(
+                if (all.isEmpty()) "Non hai ancora playlist. Creane una, poi cerca un brano nella scheda Brani e tocca + accanto ai video di YouTube."
+                else "Nessuna playlist corrisponde alla ricerca."))
+            return out
+        }
+        countText.text = Playlists.summary(p)
+        val out = mutableListOf<Row>(Row.PlBack(p), Row.PlHead(p))
+        val idx = p.items.indices.filter { i ->
+            w.isEmpty() || w.all { Library.norm(p.items[i].title + " " + p.items[i].channel).contains(it) }
+        }
+        idx.forEach { out.add(Row.PlItem(p, it)) }
+        if (idx.isEmpty()) out.add(Row.Info(
+            if (p.items.isEmpty()) "La playlist è vuota. Vai su Brani, cerca un brano e tocca + accanto ai video di YouTube."
+            else "Nessun video corrisponde alla ricerca."))
+        return out
+    }
+
+    private fun playlistHead(p: Playlist, convertView: View?): View {
+        val box = (convertView as? LinearLayout) ?: LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dpi(2), 0, dpi(14))
+        }
+        box.removeAllViews()
+        box.background = bottomLine(Skins.withAlpha(skin.text, 0.08f), 1)
+        box.addView(TextView(this).apply {
+            text = Playlists.summary(p) + " · si ascolta con il lettore di YouTube"
+            textSize = 13f; setTextColor(skin.muted)
+        })
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        fun pill(label: String, primary: Boolean, onClick: () -> Unit) = TextView(this).apply {
+            text = label; textSize = 14f; gravity = Gravity.CENTER; setTypeface(null, Typeface.BOLD)
+            setTextColor(if (primary) skin.primaryInk else skin.text)
+            background = rounded(if (primary) skin.primary else skin.surface, 20f)
+            setPadding(dpi(16), 0, dpi(16), 0)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dpi(40)).apply { marginEnd = dpi(8) }
+            setOnClickListener { onClick() }
+        }
+        row.addView(pill("▶ Riproduci", true) { playPlaylist(p, false) })
+        row.addView(pill("Casuale", false) { playPlaylist(p, true) })
+        row.addView(pill("Rinomina", false) {
+            Playlists.askName(this, skin.dark, "Rinomina playlist", p.name, "Salva") { n -> p.name = n; Playlists.save(this); refresh() }
+        })
+        row.addView(pill("Elimina", false) {
+            Playlists.confirmDelete(this, skin.dark, p) { openPl = null; refresh(); toast("Playlist eliminata.") }
+        })
+        box.addView(android.widget.HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            setPadding(0, dpi(10), 0, 0)
+            addView(row)
+        })
+        return box
     }
 
     private fun bindYtThumb(iv: ImageView, url: String) {
@@ -779,7 +895,7 @@ class MainActivity : Activity() {
     private fun artistOf(t: Track) = t.artist.ifEmpty { getString(R.string.unknown_artist) }
 
     private fun styleTabs() {
-        listOf(tabSongs to (tab == 0), tabArtists to (tab == 1)).forEach { (tv, on) ->
+        listOf(tabSongs to (tab == 0), tabArtists to (tab == 1), tabPlaylists to (tab == 2)).forEach { (tv, on) ->
             tv.setTextColor(if (on) skin.text else skin.muted)
             tv.background = if (on) bottomLine(skin.text, 2) else null
         }
@@ -796,10 +912,19 @@ class MainActivity : Activity() {
                 w.all { hay.contains(it) || lyr.contains(it) }
             }
         }
-        v<View>(R.id.ytRow).visibility = if (searchBox.text.isNotBlank()) View.VISIBLE else View.GONE
+        v<View>(R.id.ytRow).visibility = if (tab != 2 && searchBox.text.isNotBlank()) View.VISIBLE else View.GONE
+        (v<View>(R.id.playAll).parent as View).visibility = if (tab == 2) View.GONE else View.VISIBLE
+        searchBox.hint = if (tab == 2) "Cerca nelle playlist" else getString(R.string.search_hint)
         styleTabs()
         sortText.text = SORTS.first { it.first == sortMode }.second
-        sortText.visibility = if (tab == 1 && artist == null) View.INVISIBLE else View.VISIBLE
+        sortText.visibility = if ((tab == 1 && artist == null) || tab == 2) View.INVISIBLE else View.VISIBLE
+
+        if (tab == 2) {
+            view = emptyList()
+            rows = playlistRows(w)
+            adapter.notifyDataSetChanged()
+            return
+        }
 
         if (tab == 1 && artist == null) {
             val unknown = getString(R.string.unknown_artist)
@@ -1242,13 +1367,15 @@ class MainActivity : Activity() {
         override fun getCount() = rows.size
         override fun getItem(position: Int): Any = rows[position]
         override fun getItemId(position: Int) = position.toLong()
-        override fun getViewTypeCount() = 5
+        override fun getViewTypeCount() = 6
         override fun getItemViewType(position: Int) = when (rows[position]) {
             is Row.Back -> 0
             is Row.Artist -> 1
             is Row.Song -> 2
             is Row.Info -> 3
-            is Row.Yt -> 4
+            is Row.Yt, is Row.PlNew, is Row.PlList, is Row.PlItem -> 4
+            is Row.PlBack -> 0
+            is Row.PlHead -> 5
         }
 
         override fun getView(position: Int, convertView: View?, parent: ViewGroup): View =
@@ -1256,7 +1383,7 @@ class MainActivity : Activity() {
                 is Row.Back -> {
                     val row = convertView ?: layoutInflater.inflate(R.layout.item_back, parent, false)
                     row.setOnClickListener { handleRow(position) }
-                    row.findViewById<TextView>(R.id.backLabel).setTextColor(skin.muted)
+                    row.findViewById<TextView>(R.id.backLabel).apply { text = getString(R.string.back_artists); setTextColor(skin.muted) }
                     row.findViewById<TextView>(R.id.who).apply {
                         text = artist ?: ""; setTextColor(skin.text); typeface = Skins.typeface(this@MainActivity, skin)
                     }
@@ -1292,27 +1419,76 @@ class MainActivity : Activity() {
                     }
                     tv
                 }
-                is Row.Yt -> {
-                    val row = convertView ?: layoutInflater.inflate(R.layout.item_yt, parent, false)
+                is Row.Yt -> ytRow(convertView, parent, position, r.v.title,
+                    listOf(r.v.channel, r.v.views).filter { it.isNotEmpty() }.joinToString(" · "), r.v.duration, r.v.thumb).also { row ->
+                    row.findViewById<ImageButton>(R.id.ytAdd).apply {
+                        visibility = View.VISIBLE
+                        val on = Playlists.contains(this@MainActivity, r.v.id)
+                        setImageResource(if (on) R.drawable.ic_check else R.drawable.ic_add)
+                        setColorFilter(if (on) skin.accent else skin.text)
+                        background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(skin.surface) }
+                        contentDescription = if (on) "Già in una playlist: modifica" else getString(R.string.add_to_playlist)
+                        setOnClickListener { Playlists.pick(this@MainActivity, r.v, skin.dark) { adapter.notifyDataSetChanged() } }
+                    }
+                }
+                is Row.PlNew -> ytRow(convertView, parent, position, "Nuova playlist",
+                    "Dai un nome e aggiungi i video che trovi su YouTube", "", "").also { row ->
+                    row.findViewById<ImageView>(R.id.ytThumb).apply {
+                        setImageResource(R.drawable.ic_add); setColorFilter(skin.accent)
+                        scaleType = ImageView.ScaleType.CENTER; background = rounded(skin.surface, 8f)
+                    }
+                }
+                is Row.PlList -> ytRow(convertView, parent, position, r.p.name, Playlists.summary(r.p), "",
+                    r.p.items.firstOrNull()?.thumb ?: "")
+                is Row.PlBack -> {
+                    val row = convertView ?: layoutInflater.inflate(R.layout.item_back, parent, false)
                     row.setOnClickListener { handleRow(position) }
-                    if (row.foreground == null) row.foreground = ripple()
-                    row.background = bottomLine(Skins.withAlpha(skin.text, 0.08f), 1)
-                    row.findViewById<TextView>(R.id.ytTitle).apply { text = r.v.title; setTextColor(skin.text) }
-                    row.findViewById<TextView>(R.id.ytSub).apply {
-                        text = listOf(r.v.channel, r.v.views).filter { it.isNotEmpty() }.joinToString(" · ")
-                        setTextColor(skin.muted)
+                    row.findViewById<TextView>(R.id.backLabel).apply { text = "‹ Playlist"; setTextColor(skin.muted) }
+                    row.findViewById<TextView>(R.id.who).apply {
+                        text = r.p.name; setTextColor(skin.text); typeface = Skins.typeface(this@MainActivity, skin)
                     }
-                    row.findViewById<TextView>(R.id.ytDur).apply {
-                        text = r.v.duration; visibility = if (r.v.duration.isEmpty()) View.GONE else View.VISIBLE
-                    }
-                    bindYtThumb(row.findViewById(R.id.ytThumb), r.v.thumb)
                     row
+                }
+                is Row.PlHead -> playlistHead(r.p, convertView)
+                is Row.PlItem -> {
+                    val item = r.p.items[r.i]
+                    ytRow(convertView, parent, position, item.title, item.channel, item.duration, item.thumb).also { row ->
+                        row.findViewById<View>(R.id.ytOrd).visibility = View.VISIBLE
+                        val last = r.p.items.size - 1
+                        fun btn(id: Int, enabled: Boolean, action: () -> Unit) = row.findViewById<TextView>(id).apply {
+                            setTextColor(if (enabled) skin.muted else Skins.withAlpha(skin.muted, 0.3f))
+                            isEnabled = enabled
+                            setOnClickListener { action(); Playlists.save(this@MainActivity); refresh() }
+                        }
+                        btn(R.id.ytUp, r.i > 0) { java.util.Collections.swap(r.p.items, r.i, r.i - 1) }
+                        btn(R.id.ytDown, r.i < last) { java.util.Collections.swap(r.p.items, r.i, r.i + 1) }
+                        btn(R.id.ytDel, true) { val v = r.p.items.removeAt(r.i); toast("Tolto «${v.title}»") }
+                    }
                 }
                 is Row.Song -> songView(r, convertView, parent).also { row ->
                     row.setOnClickListener { handleRow(position) }
                     if (row.foreground == null) row.foreground = ripple()
                 }
             }
+
+        /** Riga con miniatura 16:9: risultati YouTube, playlist e video delle playlist. */
+        private fun ytRow(convertView: View?, parent: ViewGroup, position: Int, title: String, sub: String, dur: String, thumb: String): View {
+            val row = convertView ?: layoutInflater.inflate(R.layout.item_yt, parent, false)
+            row.setOnClickListener { handleRow(position) }
+            if (row.foreground == null) row.foreground = ripple()
+            row.background = bottomLine(Skins.withAlpha(skin.text, 0.08f), 1)
+            row.findViewById<TextView>(R.id.ytTitle).apply { text = title; setTextColor(skin.text) }
+            row.findViewById<TextView>(R.id.ytSub).apply { text = sub; setTextColor(skin.muted) }
+            row.findViewById<TextView>(R.id.ytDur).apply { text = dur; visibility = if (dur.isEmpty()) View.GONE else View.VISIBLE }
+            row.findViewById<View>(R.id.ytAdd).visibility = View.GONE
+            row.findViewById<View>(R.id.ytOrd).visibility = View.GONE
+            row.findViewById<ImageView>(R.id.ytThumb).apply {
+                clearColorFilter(); scaleType = ImageView.ScaleType.CENTER_CROP
+                background = getDrawable(R.drawable.bg_cover)
+                if (thumb.isEmpty()) { tag = null; setImageDrawable(null) } else bindYtThumb(this, thumb)
+            }
+            return row
+        }
 
         private fun songView(r: Row.Song, convertView: View?, parent: ViewGroup): View {
             val row = convertView ?: layoutInflater.inflate(R.layout.item_track, parent, false)

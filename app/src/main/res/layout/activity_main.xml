@@ -113,6 +113,16 @@
                 android:text="@string/tab_artists"
                 android:textSize="15sp"
                 android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tabPlaylists"
+                android:layout_width="wrap_content"
+                android:layout_height="match_parent"
+                android:layout_marginStart="24dp"
+                android:gravity="center"
+                android:text="@string/tab_playlists"
+                android:textSize="15sp"
+                android:textStyle="bold" />
         </LinearLayout>
 
         <View

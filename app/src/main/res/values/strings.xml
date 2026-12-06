@@ -39,4 +39,9 @@
     <string name="yt_label">Cerca su YouTube:</string>
     <string name="yt_music">YouTube Music</string>
     <string name="yt_video">YouTube</string>
+    <string name="tab_playlists">Playlist</string>
+    <string name="add_to_playlist">Aggiungi a playlist</string>
+    <string name="move_up">Sposta su</string>
+    <string name="move_down">Sposta giù</string>
+    <string name="remove_from_playlist">Togli dalla playlist</string>
 </resources>
